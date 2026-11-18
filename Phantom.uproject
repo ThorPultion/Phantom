@@ -49,6 +49,10 @@
 		{
 			"Name": "SteamSockets",
 			"Enabled": true
+		},
+		{
+			"Name": "NetworkCore",
+			"Enabled": true
 		}
 	]
 }

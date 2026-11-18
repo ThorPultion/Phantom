@@ -26,6 +26,11 @@ public class NetworkCore : ModuleRules
 			new string[]
 			{
 				"Core",
+				"CoreUObject",
+				"Engine",
+				"OnlineSubsystem",
+				"OnlineSubsystemUtils",
+				"OnlineSubsystemSteam"
 				// ... add other public dependencies that you statically link with here ...
 			}
 			);
@@ -34,12 +39,8 @@ public class NetworkCore : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"CoreUObject",
-				"Engine",
 				"Slate",
-				"SlateCore",
-				"OnlineSubsystem",
-				"OnlineSubsystemUtils",
+				"SlateCore"
 				// ... add private dependencies that you statically link with here ...	
 			}
 			);
