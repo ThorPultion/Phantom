@@ -5,6 +5,8 @@
 
 void UPhantomGameInstance::Init()
 {
+	Super::Init();
+	
 	if ( GEngine )
 	{
 		GEngine->OnNetworkFailure().AddUObject(this, &ThisClass::OnConnectionFailure);
