@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Interfaces/OnlineSessionInterface.h"
+#include "OnlineSessionSettings.h"
 #include "SessionSubsystem.generated.h"
 
 // Session event delegates for UI widgets to bind and respond to
@@ -50,6 +51,8 @@ protected:
 	// Internal delegates for OnlineSubsystem
 	void OnCreateSessionComplete(const FName SessionName, const bool bWasSuccessful);
 	void OnDestroySessionComplete(const FName SessionName, const bool bWasSuccessful);
+	void OnSessionUserInviteAccepted(const bool bWasSuccessful, const int32 ControllerId, FUniqueNetIdPtr UserId, const FOnlineSessionSearchResult& InviteResult);
+	void OnJoinSessionComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result);
 
 private:
 	TSharedPtr<FOnlineSessionSettings> LastSessionSettings;
@@ -59,6 +62,15 @@ private:
 	
 	// Stored level path for use inside asynchronous callbacks after session creation succeeds
 	FString CachedTargetLevelPath;
+	
+	// Stores an accepted invite/presence session result until an existing session finishes destruction
+	TOptional<FOnlineSessionSearchResult> PendingInviteResult;
+	
+	// Tracking whether a session join is queued due to async destruction
+	bool bIsJoinQueued = false;
+	
+	// Internal join helper
+	void JoinSession(const FOnlineSessionSearchResult& SessionResult);
 
 	// Internal delegates and handles for tracking cleanup
 	FOnCreateSessionCompleteDelegate CreateSessionCompleteDelegate;
@@ -66,4 +78,10 @@ private:
 
 	FOnDestroySessionCompleteDelegate DestroySessionCompleteDelegate;
 	FDelegateHandle DestroySessionCompleteDelegateHandle;
+	
+	FOnSessionUserInviteAcceptedDelegate SessionUserInviteAcceptedDelegate;
+	FDelegateHandle SessionUserInviteAcceptedDelegateHandle;
+
+	FOnJoinSessionCompleteDelegate JoinSessionCompleteDelegate;
+	FDelegateHandle JoinSessionCompleteDelegateHandle;
 };
