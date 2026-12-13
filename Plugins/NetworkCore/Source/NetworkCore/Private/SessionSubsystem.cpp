@@ -13,18 +13,30 @@ USessionSubsystem::USessionSubsystem()
 	: CachedTargetLevelPath(TEXT(""))
 	, CreateSessionCompleteDelegate(FOnCreateSessionCompleteDelegate::CreateUObject(this, &ThisClass::OnCreateSessionComplete))
 	, DestroySessionCompleteDelegate(FOnDestroySessionCompleteDelegate::CreateUObject(this, &ThisClass::OnDestroySessionComplete))
+	, SessionUserInviteAcceptedDelegate(FOnSessionUserInviteAcceptedDelegate::CreateUObject(this, &ThisClass::OnSessionUserInviteAccepted))
+	, JoinSessionCompleteDelegate(FOnJoinSessionCompleteDelegate::CreateUObject(this, &ThisClass::OnJoinSessionComplete))
 {
 }
 
 void USessionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
-	UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Initialize() CALLED successfully on GameInstance collection."));
+	
+	if (const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld()))
+	{
+		SessionUserInviteAcceptedDelegateHandle =
+			SessionInterface->AddOnSessionUserInviteAcceptedDelegate_Handle(SessionUserInviteAcceptedDelegate);
+	}
 }
 
 void USessionSubsystem::Deinitialize()
 {
-	UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Deinitialize() CALLED."));
+	if (const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld()))
+	{
+		SessionInterface->ClearOnSessionUserInviteAcceptedDelegate_Handle(SessionUserInviteAcceptedDelegateHandle);
+		SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
+	}
+	
 	Super::Deinitialize();
 }
 
@@ -73,9 +85,6 @@ void USessionSubsystem::HostSession(const int32 MaxPublicConnections, const FStr
 	if (ExistingSession != nullptr && ExistingSession->SessionState != EOnlineSessionState::NoSession)
 	{
 		UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Active session found. Queuing destruction before creating new session..."));
-		
-		// Keeping level path cached for ServerTravel later when the session destruction is done
-		CachedTargetLevelPath = LevelPath;
 		
 		// The session creation is now queued. The session will be created when the previous is destroyed
 		bIsSessionCreationQueued = true; 
@@ -195,6 +204,17 @@ void USessionSubsystem::OnDestroySessionComplete(const FName SessionName, const 
 	}
 	
 	UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Previous session successfully destroyed. Safe to create a new one."));
+	
+	if (bIsJoinQueued && PendingInviteResult.IsSet())
+	{
+		const FOnlineSessionSearchResult ResultToJoin = PendingInviteResult.GetValue();
+		PendingInviteResult.Reset();
+		bIsJoinQueued = false;
+
+		UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Previous session destroyed. Executing queued session join."));
+		JoinSession(ResultToJoin);
+		return;
+	}
 		
 	if (bIsSessionCreationQueued && LastSessionSettings.IsValid())
 	{
@@ -209,4 +229,103 @@ void USessionSubsystem::OnDestroySessionComplete(const FName SessionName, const 
 
 		HostSession(MaxConnections, ServerName, CachedTargetLevelPath);
 	}
+}
+
+void USessionSubsystem::OnSessionUserInviteAccepted(
+	const bool bWasSuccessful,
+	const int32 ControllerId,
+	FUniqueNetIdPtr UserId,
+	const FOnlineSessionSearchResult& InviteResult)
+{
+	if (!bWasSuccessful || !InviteResult.IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] OnSessionUserInviteAccepted failed or result invalid."));
+		return;
+	}
+
+	const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld());
+	if (!SessionInterface.IsValid())
+	{
+		return;
+	}
+
+	// If already in a session, destroy it first and queue the join (mirroring HostSession's pattern)
+	if (const FNamedOnlineSession* ExistingSession = SessionInterface->GetNamedSession(NAME_GameSession))
+	{
+		if (ExistingSession->SessionState != EOnlineSessionState::NoSession)
+		{
+			PendingInviteResult = InviteResult;
+			bIsJoinQueued = true;
+			DestroyCurrentSession();
+			return;
+		}
+	}
+
+	JoinSession(InviteResult);
+}
+
+void USessionSubsystem::JoinSession(const FOnlineSessionSearchResult& SessionResult)
+{
+	const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld());
+	const UGameInstance* GameInstance = GetGameInstance();
+	const ULocalPlayer* LocalPlayer = IsValid(GameInstance) ? GameInstance->GetFirstGamePlayer() : nullptr;
+
+	FUniqueNetIdRepl PlayerId = IsValid(LocalPlayer) ? LocalPlayer->GetCachedUniqueNetId() : FUniqueNetIdRepl();
+	if (!PlayerId.IsValid() && IsValid(LocalPlayer))
+	{
+		PlayerId = LocalPlayer->GetPreferredUniqueNetId();
+	}
+
+	if (!SessionInterface.IsValid() || !PlayerId.IsValid() || !SessionResult.IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Cannot join session: missing SessionInterface, PlayerId, or valid result."));
+		return;
+	}
+
+	SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
+	JoinSessionCompleteDelegateHandle =
+		SessionInterface->AddOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegate);
+
+	if (!SessionInterface->JoinSession(*PlayerId.GetUniqueNetId(), NAME_GameSession, SessionResult))
+	{
+		SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
+		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] JoinSession() returned false."));
+	}
+}
+
+void USessionSubsystem::OnJoinSessionComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result)
+{
+	const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld());
+	if (SessionInterface.IsValid())
+	{
+		SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
+	}
+
+	if (Result != EOnJoinSessionCompleteResult::Success)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] JoinSession failed with result: %d"), static_cast<int32>(Result));
+		return;
+	}
+
+	FString ConnectInfo;
+	if (!SessionInterface.IsValid() || !SessionInterface->GetResolvedConnectString(SessionName, ConnectInfo))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[SessionSubsystem] Failed to resolve connect string for session '%s'."), *SessionName.ToString());
+		return;
+	}
+
+	APlayerController* PlayerController = nullptr;
+	if (const UGameInstance* GameInstance = GetGameInstance())
+	{
+		PlayerController = GameInstance->GetFirstLocalPlayerController(GetWorld());
+	}
+
+	if (!IsValid(PlayerController))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[SessionSubsystem] Invalid PlayerController during ClientTravel to '%s'."), *ConnectInfo);
+		return;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Traveling to session at '%s'."), *ConnectInfo);
+	PlayerController->ClientTravel(ConnectInfo, ETravelType::TRAVEL_Absolute);
 }
