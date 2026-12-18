@@ -32,6 +32,10 @@ protected:
 	/** Widget containing the entire menu UI */
 	UPROPERTY(EditDefaultsOnly, Category = "UI")
 	TSubclassOf<UCoreUserWidget> MenuClass;
+	
+	/** The menu is started in a collapsed state */
+	UPROPERTY(EditDefaultsOnly, Category = "UI")
+	bool bStartMenuAsCollapsed;
 
 private:
 	UPROPERTY()

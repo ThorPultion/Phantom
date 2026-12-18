@@ -8,25 +8,27 @@ void ACoreHUD::InitUI()
 {
 	// Gameplay HUD init
 	// Only spawning if we have a class and havent spawned it yet
-	if (HUDClass && HUDWidget == nullptr)
+	if (HUDClass && !IsValid(HUDWidget))
 	{
 		// Creating the widget and storing a reference
 		HUDWidget = CreateWidget<UCoreUserWidget>(GetWorld(), HUDClass);
 
-		if (HUDWidget)
+		if (IsValid(HUDWidget))
 		{
 			HUDWidget->AddToViewport();
 		}
 	}
 	
 	// Menu UI init
-	if (MenuClass && MenuWidget == nullptr)
+	if (MenuClass && !IsValid(MenuWidget))
 	{
 		MenuWidget = CreateWidget<UCoreUserWidget>(GetWorld(), MenuClass);
 
-		if (MenuWidget)
+		if (IsValid(MenuWidget))
 		{
 			MenuWidget->AddToViewport();
+			
+			if (!bStartMenuAsCollapsed) MenuWidget->SetVisibility(ESlateVisibility::Collapsed);
 		}
 	}
 }
