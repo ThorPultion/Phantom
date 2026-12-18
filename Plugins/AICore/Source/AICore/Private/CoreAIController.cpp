@@ -77,6 +77,8 @@ void ACoreAIController::OnUnPossess()
 		AbilitySystemComponent->GetGameplayAttributeValueChangeDelegate(
 			UAIAttributeSet::GetDetectionLevelAttribute()).Remove(DetectionDelegateHandle);
 	}
+	
+	UnbindAllTargetDeathDelegates();
 
 	KnownTargets.Empty();
 	CurrentTargetData = FPerceivedData();
@@ -87,6 +89,10 @@ void ACoreAIController::OnUnPossess()
 
 void ACoreAIController::OnTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
 {
+	if (!IsValid(ControlledCharacter)) return;
+	
+	if (!ControlledCharacter->ReactionData) return;
+	
 	if (!IsValid(Actor) || !Actor->Implements<UPerceivable>()) return;
 	
 	const ETeamAttitude::Type Attitude = GetTeamAttitudeTowards(*Actor);
@@ -99,11 +105,8 @@ void ACoreAIController::OnTargetPerceptionUpdated(AActor* Actor, FAIStimulus Sti
 	if (SenseID == UAISense::GetSenseID<UAISense_Team>())
 	{
 		// Asking our own character (so the AI itself) what its Team Assist tag is
-		if (IsValid(ControlledCharacter) && ControlledCharacter->ReactionData)
-		{
-			// Overriding earlier ReactionTag assignment
-			ReactionTag = ControlledCharacter->ReactionData->TeamAssistTag;
-		}
+		// Overriding earlier ReactionTag assignment
+		ReactionTag = ControlledCharacter->ReactionData->TeamAssistTag;
 	}
 	
 	if (!ReactionTag.IsValid()) return;
@@ -152,7 +155,7 @@ void ACoreAIController::HandleSightSense(AActor* Actor, const FAIStimulus& Stimu
 	const FGameplayTag AllyTag = IPerceivable::Execute_GetPerceptionTag(Actor, ETeamAttitude::Friendly, Stimulus);
 
 	// Guarding against missing character data or the ally not broadcasting an assist state
-	if (!ControlledCharacter || !ControlledCharacter->ReactionData) return;
+	if (!IsValid(ControlledCharacter) || !ControlledCharacter->ReactionData) return;
 	if (AllyTag != ControlledCharacter->ReactionData->TeamAssistTag) return;
 	
 	// Extracting target info from ally
@@ -176,6 +179,8 @@ void ACoreAIController::HandleSightSense(AActor* Actor, const FAIStimulus& Stimu
 	
 	AActor* AllyTargetActor = CoreAllyController->CurrentTargetData.TargetActor;
 	const FVector ThreatLocation = CoreAllyController->CurrentTargetData.LastKnownLocation;
+	
+	if (!IsValid(AllyTargetActor) || IsTargetDead(AllyTargetActor)) return;
 
 	// INJECTING THE THREAT:
 	// We bypass the ally entirely and log the actual enemy into our memory using the Assist tag
@@ -232,7 +237,7 @@ void ACoreAIController::ApplyDetectionImpulse(AActor* InstigatorActor, const flo
 
 void ACoreAIController::ProcessTargetSensed(AActor* TargetActor, const FGameplayTag ReactionTag, const FVector& StimulusLocation)
 {
-	if (!IsValid(TargetActor) || !ReactionTag.IsValid()) return;
+	if (!IsValid(TargetActor) || !ReactionTag.IsValid() || IsTargetDead(TargetActor)) return;
 	
 	if (FPerceivedData* ExistingTargetData = KnownTargets.FindByKey(TargetActor))
 	{
@@ -257,36 +262,35 @@ void ACoreAIController::ProcessTargetSensed(AActor* TargetActor, const FGameplay
 		NewTargetData.LastKnownLocation = StimulusLocation;
 				
 		KnownTargets.Add(NewTargetData);
+		BindTargetDeathDelegate(TargetActor);
 	}
 }
 
 void ACoreAIController::ProcessTargetLost(AActor* TargetActor, const FGameplayTag ReactionTag, const FAIStimulus& Stimulus)
 {
+	if (!IsValid(TargetActor) || IsTargetDead(TargetActor)) return;
+	
 	FPerceivedData* ExistingTargetData = KnownTargets.FindByKey(TargetActor);
 	if (!ExistingTargetData) return;
 	
 	ExistingTargetData->LastKnownLocation = Stimulus.StimulusLocation;
             
-	// Threshold check
-	if (IsValid(AbilitySystemComponent))
-	{
-		const float CurrentDetection = AbilitySystemComponent->GetNumericAttribute(UAIAttributeSet::GetDetectionLevelAttribute());
 
-		// If detection level is higher than our designated threshold when losing sight,
-		// apply the searching tag
-		if (CurrentDetection >= GetSearchThreshold())
-		{
-			ExistingTargetData->DesiredStateTag = ReactionTag;
-		}
-		else
-		{
-			// The AIs detection level is too low to apply searching tag
-			ExistingTargetData->DesiredStateTag = GASCoreTags::State_AI_Routine;
-		}
+	if (!IsValid(AbilitySystemComponent)) return;
+	
+	// Threshold check
+	const float CurrentDetection = AbilitySystemComponent->GetNumericAttribute(UAIAttributeSet::GetDetectionLevelAttribute());
+
+	// If detection level is higher than our designated threshold when losing sight,
+	// apply the searching tag
+	if (CurrentDetection >= GetSearchThreshold())
+	{
+		ExistingTargetData->DesiredStateTag = ReactionTag;
 	}
 	else
 	{
-		ExistingTargetData->DesiredStateTag = ReactionTag;
+		// The AIs detection level is too low to apply searching tag
+		ExistingTargetData->DesiredStateTag = GASCoreTags::State_AI_Routine;
 	}
 	
 	PruneTargets();
@@ -295,7 +299,11 @@ void ACoreAIController::ProcessTargetLost(AActor* TargetActor, const FGameplayTa
 void ACoreAIController::PruneTargets()
 {
 	KnownTargets.RemoveAll([this](const FPerceivedData& Data) {
-		if (!IsValid(Data.TargetActor)) return true;
+		if (!IsValid(Data.TargetActor) || IsTargetDead(Data.TargetActor))
+		{
+			UnbindTargetDeathDelegate(Data.TargetActor);
+			return true;
+		}
 
 		// Checking if MaxAge has expired on all stimuli
 		const FActorPerceptionInfo* ActorInfo = CorePerceptionComponent->GetActorInfo(*Data.TargetActor);
@@ -310,9 +318,16 @@ void ACoreAIController::PruneTargets()
 		   const float CurrentDetection = AbilitySystemComponent->GetNumericAttribute(UAIAttributeSet::GetDetectionLevelAttribute());
 		   bHasActiveDetection = (CurrentDetection > 0.f);
 		}
-
+		
 		// If we have no perception AND no detection, delete target
-		return !bHasActivePerception && !bHasActiveDetection;
+		const bool bShouldRemove = !bHasActivePerception && !bHasActiveDetection;
+		
+		if (bShouldRemove)
+		{
+			UnbindTargetDeathDelegate(Data.TargetActor);
+		}
+		
+		return bShouldRemove;
 	});
 }
 
@@ -339,6 +354,13 @@ void ACoreAIController::EvaluateBestTarget()
 		bIsEvaluatingTargets = false;
 		return;
 	}
+	
+	// Wipe stale/dead current target before scoring so re-entrant mutations cant carry it forward
+	if (CurrentTargetData.TargetActor && (!IsValid(CurrentTargetData.TargetActor) || IsTargetDead(CurrentTargetData.TargetActor)))
+	{
+		CurrentTargetData.TargetActor = nullptr;
+		SetTarget(nullptr);
+	}
 
 	FPerceivedData BestTargetData;
 	int32 HighestScore = -1;
@@ -347,7 +369,7 @@ void ACoreAIController::EvaluateBestTarget()
 	// Loop through targets to find highest scored tag
 	for (const FPerceivedData& TargetData : KnownTargets)
 	{
-		if (!IsValid(TargetData.TargetActor)) continue;
+		if (!IsValid(TargetData.TargetActor) || IsTargetDead(TargetData.TargetActor)) continue;
 
 		int32 Score = 0;
 		if (const int32* FoundPriority = ControlledCharacter->PriorityData->StatePriorities.Find(TargetData.DesiredStateTag))
@@ -538,4 +560,85 @@ float ACoreAIController::GetSearchThreshold() const
 
 	const float MaxDetection = AbilitySystemComponent->GetNumericAttribute(UAIAttributeSet::GetMaxDetectionAttribute());
 	return MaxDetection * DetectionData->SearchThresholdPercent;
+}
+
+void ACoreAIController::RemoveTargetFromMemory(AActor* TargetActor)
+{
+	if (!TargetActor) return;
+	
+	UnbindTargetDeathDelegate(TargetActor);
+
+	KnownTargets.RemoveAll([TargetActor](const FPerceivedData& Data)
+	{
+		return Data.TargetActor == TargetActor;
+	});
+	
+	EvaluateBestTarget();
+}
+
+bool ACoreAIController::IsTargetDead(const AActor* TargetActor)
+{
+	const IAbilitySystemInterface* ASI = Cast<IAbilitySystemInterface>(TargetActor);
+	if (!ASI) return false;
+
+	const UAbilitySystemComponent* ASC = ASI->GetAbilitySystemComponent();
+	return IsValid(ASC) && ASC->HasMatchingGameplayTag(GASCoreTags::State_Dead);
+}
+
+void ACoreAIController::BindTargetDeathDelegate(AActor* TargetActor)
+{
+	if (!HasAuthority()) return;
+
+	ACoreCharacterBase* TrackedCharacter = Cast<ACoreCharacterBase>(TargetActor);
+	if (!IsValid(TrackedCharacter)) return;
+
+	const TWeakObjectPtr<ACoreCharacterBase> Key(TrackedCharacter);
+	if (TargetDeathDelegateHandles.Contains(Key)) return;
+
+	const FDelegateHandle Handle = TrackedCharacter->GetOnCharacterDiedDelegate()
+		.AddUObject(this, &ACoreAIController::OnTrackedTargetDied);
+
+	TargetDeathDelegateHandles.Add(Key, Handle);
+}
+
+void ACoreAIController::UnbindTargetDeathDelegate(AActor* TargetActor)
+{
+	ACoreCharacterBase* TrackedCharacter = Cast<ACoreCharacterBase>(TargetActor);
+	if (!IsValid(TrackedCharacter)) return;
+
+	const TWeakObjectPtr<ACoreCharacterBase> Key(TrackedCharacter);
+	if (FDelegateHandle* Handle = TargetDeathDelegateHandles.Find(Key))
+	{
+		if (IsValid(TrackedCharacter))
+		{
+			TrackedCharacter->GetOnCharacterDiedDelegate().Remove(*Handle);
+		}
+		TargetDeathDelegateHandles.Remove(Key);
+	}
+}
+
+void ACoreAIController::UnbindAllTargetDeathDelegates()
+{
+	for (TPair<TWeakObjectPtr<ACoreCharacterBase>, FDelegateHandle>& Pair : TargetDeathDelegateHandles)
+	{
+		if (ACoreCharacterBase* TrackedCharacter = Pair.Key.Get())
+		{
+			if (!IsValid(TrackedCharacter)) continue;
+			
+			TrackedCharacter->GetOnCharacterDiedDelegate().Remove(Pair.Value);
+		}
+	}
+	TargetDeathDelegateHandles.Empty();
+}
+
+void ACoreAIController::OnTrackedTargetDied(ACoreCharacterBase* DeadCharacter)
+{
+	if (!HasAuthority() || !IsValid(DeadCharacter)) return;
+	
+	RemoveTargetFromMemory(DeadCharacter);
+	
+	if (CorePerceptionComponent)
+	{
+		CorePerceptionComponent->ForgetActor(DeadCharacter);
+	}
 }
