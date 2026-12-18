@@ -2,7 +2,6 @@
 
 
 #include "SessionSubsystem.h"
-#include "OnlineSubsystem.h"
 #include "OnlineSubsystemUtils.h"
 #include "OnlineSessionSettings.h"
 #include "Online/OnlineSessionNames.h"
@@ -24,6 +23,7 @@ void USessionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	
 	if (const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld()))
 	{
+		// This is called when a user accepts a steam game invite
 		SessionUserInviteAcceptedDelegateHandle =
 			SessionInterface->AddOnSessionUserInviteAcceptedDelegate_Handle(SessionUserInviteAcceptedDelegate);
 	}
@@ -42,14 +42,11 @@ void USessionSubsystem::Deinitialize()
 
 void USessionSubsystem::HostSession(const int32 MaxPublicConnections, const FString& CustomSessionName, const FString& LevelPath)
 {
-	UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] HostSession ENTERED!"));
-	
 	// Fetching session interface dynamically to avoid holding stale persistent shared pointer
 	// references which could persist through PIE when testing.
 	const IOnlineSessionPtr SessionInterface = Online::GetSessionInterface(GetWorld());
 	if (!SessionInterface.IsValid())
 	{
-		UE_LOG(LogTemp, Error, TEXT("[SessionSubsystem] CreateSession failed: SessionInterface is invalid."));
 		// Telling listeners that session creation was unsuccessful
 		OnSessionCreateComplete.Broadcast(false);
 		return;
@@ -84,8 +81,6 @@ void USessionSubsystem::HostSession(const int32 MaxPublicConnections, const FStr
 	FNamedOnlineSession* ExistingSession = SessionInterface->GetNamedSession(NAME_GameSession);
 	if (ExistingSession != nullptr && ExistingSession->SessionState != EOnlineSessionState::NoSession)
 	{
-		UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Active session found. Queuing destruction before creating new session..."));
-		
 		// The session creation is now queued. The session will be created when the previous is destroyed
 		bIsSessionCreationQueued = true; 
 		
@@ -114,10 +109,9 @@ void USessionSubsystem::HostSession(const int32 MaxPublicConnections, const FStr
 		PlayerId = LocalPlayer->GetPreferredUniqueNetId();
 	}
 	
-	// Consolidated valid checks
 	if (!IsValid(GameInstance) || !IsValid(LocalPlayer) || !PlayerId.IsValid())
 	{
-		// Clearing out the session delegate binding we just made since session creation failed
+		// Clearing out the session delegate binding we just made since we have insufficient data to create the session
 		SessionInterface->ClearOnCreateSessionCompleteDelegate_Handle(CreateSessionCompleteDelegateHandle);
 		
 		// Telling listeners session creation failed
@@ -144,13 +138,10 @@ void USessionSubsystem::OnCreateSessionComplete(const FName SessionName, const b
 
 	if (!bWasSuccessful)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Failed to create Steam Session."));
 		// Telling listeners the session creation failed
 		OnSessionCreateComplete.Broadcast(false);
 		return;
 	}
-	
-	UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Steam Session '%s' created successfully. Traveling to listen level"), *SessionName.ToString());
 
 	// Telling listeners the session has been successfully created
 	OnSessionCreateComplete.Broadcast(true);
@@ -198,28 +189,27 @@ void USessionSubsystem::OnDestroySessionComplete(const FName SessionName, const 
 
 	if (!bWasSuccessful)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Failed to destroy session."));
+		// Clearing the queued host flag so a failed session destruction does not leave a
+		// pending host session creation behind.
 		bIsSessionCreationQueued = false;
 		return;
 	}
 	
-	UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Previous session successfully destroyed. Safe to create a new one."));
-	
+	// Prioritizing a queued invite join once the previous session is destroyed
 	if (bIsJoinQueued && PendingInviteResult.IsSet())
 	{
 		const FOnlineSessionSearchResult ResultToJoin = PendingInviteResult.GetValue();
 		PendingInviteResult.Reset();
 		bIsJoinQueued = false;
-
-		UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Previous session destroyed. Executing queued session join."));
+		
 		JoinSession(ResultToJoin);
 		return;
 	}
 		
+	// Resuming queued session hosting now that the old session is gone
 	if (bIsSessionCreationQueued && LastSessionSettings.IsValid())
 	{
 		bIsSessionCreationQueued = false;
-		UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Executing pending back to back session creation."));
 
 		// Extracting parameters back from LastSessionSettings to pass them along
 		const int32 MaxConnections = LastSessionSettings->NumPublicConnections;
@@ -237,9 +227,9 @@ void USessionSubsystem::OnSessionUserInviteAccepted(
 	FUniqueNetIdPtr UserId,
 	const FOnlineSessionSearchResult& InviteResult)
 {
+	// Ignoring unsuccessful attempts and invalid InviteResults
 	if (!bWasSuccessful || !InviteResult.IsValid())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] OnSessionUserInviteAccepted failed or result invalid."));
 		return;
 	}
 
@@ -261,6 +251,7 @@ void USessionSubsystem::OnSessionUserInviteAccepted(
 		}
 	}
 
+	// No active session to destroy, so join the invited session immediately
 	JoinSession(InviteResult);
 }
 
@@ -270,26 +261,28 @@ void USessionSubsystem::JoinSession(const FOnlineSessionSearchResult& SessionRes
 	const UGameInstance* GameInstance = GetGameInstance();
 	const ULocalPlayer* LocalPlayer = IsValid(GameInstance) ? GameInstance->GetFirstGamePlayer() : nullptr;
 
+	// Matching HostSessions fallback so editor/PIE testing works when cached net ID is unset
 	FUniqueNetIdRepl PlayerId = IsValid(LocalPlayer) ? LocalPlayer->GetCachedUniqueNetId() : FUniqueNetIdRepl();
 	if (!PlayerId.IsValid() && IsValid(LocalPlayer))
 	{
 		PlayerId = LocalPlayer->GetPreferredUniqueNetId();
 	}
 
+	// Avoiding joining a session if any data is invalid
 	if (!SessionInterface.IsValid() || !PlayerId.IsValid() || !SessionResult.IsValid())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] Cannot join session: missing SessionInterface, PlayerId, or valid result."));
 		return;
 	}
 
+	// This delegate is called when JoinSession has succeeded
 	SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
 	JoinSessionCompleteDelegateHandle =
 		SessionInterface->AddOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegate);
 
+	// If our session joining fails, we want to clear the delegate since we will not be hearing back from it
 	if (!SessionInterface->JoinSession(*PlayerId.GetUniqueNetId(), NAME_GameSession, SessionResult))
 	{
 		SessionInterface->ClearOnJoinSessionCompleteDelegate_Handle(JoinSessionCompleteDelegateHandle);
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] JoinSession() returned false."));
 	}
 }
 
@@ -303,17 +296,17 @@ void USessionSubsystem::OnJoinSessionComplete(FName SessionName, EOnJoinSessionC
 
 	if (Result != EOnJoinSessionCompleteResult::Success)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[SessionSubsystem] JoinSession failed with result: %d"), static_cast<int32>(Result));
 		return;
 	}
 
+	// Resolving the platform specific connection string (IP/port or lobby travel URL) for the joined session
 	FString ConnectInfo;
 	if (!SessionInterface.IsValid() || !SessionInterface->GetResolvedConnectString(SessionName, ConnectInfo))
 	{
-		UE_LOG(LogTemp, Error, TEXT("[SessionSubsystem] Failed to resolve connect string for session '%s'."), *SessionName.ToString());
 		return;
 	}
 
+	// Grabbing the local player controller so we can travel the client into the hosts map
 	APlayerController* PlayerController = nullptr;
 	if (const UGameInstance* GameInstance = GetGameInstance())
 	{
@@ -322,10 +315,9 @@ void USessionSubsystem::OnJoinSessionComplete(FName SessionName, EOnJoinSessionC
 
 	if (!IsValid(PlayerController))
 	{
-		UE_LOG(LogTemp, Error, TEXT("[SessionSubsystem] Invalid PlayerController during ClientTravel to '%s'."), *ConnectInfo);
 		return;
 	}
-
-	UE_LOG(LogTemp, Log, TEXT("[SessionSubsystem] Traveling to session at '%s'."), *ConnectInfo);
+	
+	// TRAVEL_Absolute replaces the current client URL with the resolved host address
 	PlayerController->ClientTravel(ConnectInfo, ETravelType::TRAVEL_Absolute);
 }
