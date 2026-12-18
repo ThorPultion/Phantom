@@ -7,6 +7,7 @@
 #include "GameplayTagContainer.h"
 #include "CoreAIController.generated.h"
 
+class ACoreCharacterBase;
 class UStateTreeAIComponent;
 class UCoreAIPerceptionComponent;
 class ACoreAICharacter;
@@ -132,7 +133,20 @@ protected:
 	/** Removes targets from memory if they have no active perception AND no remaining detection level */
 	void PruneTargets();
 	
+	/** Removes target from AIs KnownTargets */
+	UFUNCTION(BlueprintCallable, Category = "Memory")
+	void RemoveTargetFromMemory(AActor* TargetActor);
+	
 private:
 	bool bIsEvaluatingTargets = false;
 	bool bEvaluationPending = false;
+	
+	static bool IsTargetDead(const AActor* TargetActor);
+	
+	// KnownTargets death handling. Delegates let us know when the targets die and then we clear them
+	TMap<TWeakObjectPtr<ACoreCharacterBase>, FDelegateHandle> TargetDeathDelegateHandles;
+	void BindTargetDeathDelegate(AActor* TargetActor);
+	void UnbindTargetDeathDelegate(AActor* TargetActor);
+	void UnbindAllTargetDeathDelegates();
+	void OnTrackedTargetDied(ACoreCharacterBase* DeadCharacter);
 };

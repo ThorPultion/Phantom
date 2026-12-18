@@ -12,6 +12,7 @@
 #include "Perception/AISightTargetInterface.h"
 #include "CoreCharacterBase.generated.h"
 
+class ACoreCharacterBase;
 class UAbilitySystemComponent;
 class UCoreAttributeSet;
 class UGASInitData;
@@ -22,6 +23,7 @@ struct FOnAttributeChangeData;
 struct FGameplayTag;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAbilitySystemInitialized, UAbilitySystemComponent*, ASC);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCharacterDied, ACoreCharacterBase*);
 UCLASS(Abstract)
 class GAMEPLAYCORE_API ACoreCharacterBase : public ACharacter, public IAbilitySystemInterface, public IGenericTeamAgentInterface, public IPerceivable, public IAISightTargetInterface
 {
@@ -117,6 +119,10 @@ protected:
 	/** Assign team in blueprints, 0 = Players, 1 = Guards, 2 = Monsters */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AI")
 	FGenericTeamId TeamID;
+	
+	/** When AI gets this close, the character can no longer be fully undetected */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Detection")
+	float StealthCheckIgnoreDistance = 600.0f;
 
 public:
 	/** What team this character is on */
@@ -136,4 +142,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception")
 	TObjectPtr<UAIReactionData> ReactionData;
 	
+	FOnCharacterDied& GetOnCharacterDiedDelegate() { return OnCharacterDied; }
+
+private:
+	FOnCharacterDied OnCharacterDied;
 };

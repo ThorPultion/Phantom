@@ -11,6 +11,7 @@
 #include "Data/GASInitData.h"
 #include "Perception/AIPerceptionTypes.h"
 #include "Components/CapsuleComponent.h"
+#include "Perception/AIPerceptionSystem.h"
 
 // Sets default values
 ACoreCharacterBase::ACoreCharacterBase()
@@ -207,8 +208,7 @@ FGameplayTag ACoreCharacterBase::GetPerceptionTag_Implementation(ETeamAttitude::
 	if (ObserverAttitude == ETeamAttitude::Hostile)
 	{
 		// The AI must sense the player and the player must be visible enough
-		if (Stimulus.WasSuccessfullySensed() && 
-			Execute_GetVisibilityModifier(this) > Execute_GetInvisibleThreshold(this))
+		if (Stimulus.WasSuccessfullySensed())
 		{
 			return ReactionData->SensedAliveTag;
 		}
@@ -263,21 +263,29 @@ float ACoreCharacterBase::GetVisibilityModifier_Implementation()
 UAISense_Sight::EVisibilityResult ACoreCharacterBase::CanBeSeenFrom(const FCanBeSeenFromContext& Context, FVector& OutSeenLocation, int32& OutNumberOfLoSChecksPerformed, int32& OutNumberOfAsyncLosCheckRequested, float& OutSightStrength, int32* UserData, const FOnPendingVisibilityQueryProcessedDelegate* Delegate)
 {
 	// ------Our light/dark based stealth check STARTS-------
-	const float CurrentVisibility = IPerceivable::Execute_GetVisibilityModifier(this);
-	const float StealthThreshold = IPerceivable::Execute_GetInvisibleThreshold(this);
-
-	if (CurrentVisibility <= StealthThreshold)
+	const FVector TargetLocation = GetActorLocation();
+	
+	const float DistSq = FVector::DistSquared(Context.ObserverLocation, TargetLocation);
+	const bool bShouldSkipStealthCheck = DistSq <= FMath::Square(StealthCheckIgnoreDistance);
+	
+	if (!bShouldSkipStealthCheck)
 	{
-		// Player is too dark to be seen
-		OutSightStrength = 0.0f;
-		return UAISense_Sight::EVisibilityResult::NotVisible; 
-	}
+		const float CurrentVisibility = IPerceivable::Execute_GetVisibilityModifier(this);
+		const float StealthThreshold = IPerceivable::Execute_GetInvisibleThreshold(this);
+		
+		if (CurrentVisibility <= StealthThreshold)
+		{
+			// Player is too dark to be seen
+			OutSightStrength = 0.0f;
+			return UAISense_Sight::EVisibilityResult::NotVisible; 
+		}
+	}	
+
 	// ------Our light/dark based stealth check ENDS-------
 
 	// IMPLEMENTING A SOFT EQUIVALENT OF AISense_Sight DEFAULT CHECKER
 	// We must do this, because implementing this interface intercepts the default check of sight sense
 	FHitResult HitResult;
-	const FVector TargetLocation = GetActorLocation();
 	
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AILineOfSight), true, Context.IgnoreActor);
 	QueryParams.AddIgnoredActor(this);
@@ -328,6 +336,13 @@ void ACoreCharacterBase::OnDeadTagChanged(const FGameplayTag CallbackTag, int32 
 			{
 				CurrentController->UnPossess();
 			}
+			
+			if (UAIPerceptionSystem* PerceptionSystem = UAIPerceptionSystem::GetCurrent(GetWorld()))
+			{
+				PerceptionSystem->UnregisterSource(*this);
+			}
+
+			OnCharacterDied.Broadcast(this);
 		}
 	}
 }
